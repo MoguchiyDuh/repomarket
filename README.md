@@ -4,6 +4,7 @@ Describe the software you need in plain language; get a ranked shortlist of proj
 
 ```sh
 repomarket "minimal IDE"
+uv run uvicorn repomarket.api:app
 ```
 
 ## Features
@@ -13,6 +14,8 @@ repomarket "minimal IDE"
 - GitHub stars, license, maintenance, and latest release are verified through the GitHub API.
 - Score = 80% intent fit + 20% GitHub popularity; closed source ×0.70, payment required ×0.60.
 - Up to 10 results, fewer when fewer match; free and open-source software preferred.
+- Archived projects and projects without a push in 730 days are rejected unless `--include-inactive` (API: `include_inactive`) is set.
+- HTTP API: `POST /search` with `{"query": "...", "include_inactive": false}` streams Server-Sent Events: `progress` (string), then `result` (`assumptions`, `entries`) or `error` (string).
 
 ## Install
 
@@ -33,5 +36,6 @@ uv tool install git+https://github.com/MoguchiyDuh/repomarket
 
 ## Quirks
 
+- The API keeps running a search after the client disconnects.
 - Provider choice is sticky across runs; rate-limited or out-of-quota providers cool down. State lives in `$XDG_STATE_HOME/repomarket/websearch.json`. A corrupt state file stops the command instead of being reset.
 - Without a GitHub token, GitHub allows 60 API calls per hour per IP; heavy use hits the limit and the run fails at verification rather than showing unverified data.

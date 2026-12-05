@@ -23,9 +23,6 @@ def _entry(rank: int, entry: Entry) -> list[str]:
         lines.append(f"{indent}Note: {entry.note}")
     lines.append(f"{indent}Platforms: {', '.join(entry.platforms) or 'unknown'}")
     lines.append(
-        f"{indent}Install: {entry.install} · Configure: {entry.configure} · Learn: {entry.learn}"
-    )
-    lines.append(
         f"{indent}Maintenance: {entry.health} · Latest release: {entry.latest_release or 'N/A'}"
         f" · Popularity: {entry.popularity}"
     )
@@ -34,8 +31,6 @@ def _entry(rank: int, entry: Entry) -> list[str]:
     lines.append(f"{indent}Home: {entry.primary_url}")
     if entry.source_url:
         lines.append(f"{indent}Source: {entry.source_url}")
-    if entry.setup_url:
-        lines.append(f"{indent}Setup: {entry.setup_url}")
     return lines
 
 

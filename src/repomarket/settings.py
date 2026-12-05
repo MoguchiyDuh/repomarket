@@ -39,6 +39,7 @@ class Settings:
     proprietary_multiplier: float = 0.7
     paid_multiplier: float = 0.6
     active_days: int = 180
+    stale_days: int = 730
     rate_limit_cooldown_seconds: float = 60.0
     quota_cooldown_seconds: float = 900.0
     model_timeout_seconds: float = 300.0

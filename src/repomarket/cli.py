@@ -26,6 +26,11 @@ def build_parser() -> argparse.ArgumentParser:
         "-q", "--quiet", action="store_true", help="hide progress messages"
     )
     parser.add_argument(
+        "--include-inactive",
+        action="store_true",
+        help="allow archived projects and projects without recent pushes",
+    )
+    parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
     return parser
@@ -43,7 +48,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"· {message}", file=sys.stderr, flush=True)
 
     try:
-        report = Discovery(Settings.from_env(), progress=progress).run(query)
+        report = Discovery(
+            Settings.from_env(),
+            progress=progress,
+            include_inactive=args.include_inactive,
+        ).run(query)
     except (SettingsError, DiscoveryError, ModelError, SearchError) as error:
         print(f"repomarket: {error}", file=sys.stderr)
         return 1

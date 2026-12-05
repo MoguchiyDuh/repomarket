@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import net, webfetch
@@ -35,9 +35,6 @@ PRODUCT_FORMS = (
     "plugin",
 )
 COSTS = ("FREE", "FREEMIUM", "PAID")
-INSTALL = ("one-command", "installer", "manual")
-CONFIGURE = ("ready", "optional", "required")
-LEARN = ("beginner", "intermediate", "expert")
 _SNIPPET_CHARS = 600
 _TAG_LABEL = re.compile(r"^([A-Za-z][\w.-]*?)[-_/@]v?\d")
 _PLAIN_LABELS = frozenset({"release", "rel", "version", "ver", "stable"})
@@ -61,16 +58,12 @@ class Entry:
     tradeoff: str
     note: str | None
     platforms: tuple[str, ...]
-    install: str
-    configure: str
-    learn: str
     health: str
     latest_release: str | None
     popularity: str
     caveats: tuple[str, ...]
     primary_url: str
     source_url: str | None
-    setup_url: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,9 +93,6 @@ def _result_schema(settings: Settings) -> dict[str, Any]:
             "cost": {"type": "string", "enum": list(COSTS)},
             "payment_required": {"type": "boolean"},
             "platforms": _STRINGS,
-            "install": {"type": "string", "enum": list(INSTALL)},
-            "configure": {"type": "string", "enum": list(CONFIGURE)},
-            "learn": {"type": "string", "enum": list(LEARN)},
             "latest_release": _nullable(_STRING),
             "popularity": _nullable(_STRING),
             "caveats": {**_STRINGS, "maxItems": 2},
@@ -112,7 +102,6 @@ def _result_schema(settings: Settings) -> dict[str, Any]:
             "note": _nullable(_STRING),
             "primary_url": _URL,
             "source_url": _nullable(_URL),
-            "setup_url": _nullable(_URL),
         },
         "additionalProperties": False,
     }
@@ -191,32 +180,39 @@ def _tools(settings: Settings) -> list[dict[str, Any]]:
     ]
 
 
-def _system_prompt(settings: Settings, github_budget: int) -> str:
+def _system_prompt(
+    settings: Settings, github_budget: int, include_inactive: bool
+) -> str:
+    inactive = (
+        "- Archived projects and projects without a push in the last "
+        f"{settings.stale_days} days are allowed."
+        if include_inactive
+        else "- Never submit archived projects or projects without a push in the last "
+        f"{settings.stale_days} days; RepoMarket rejects them."
+    )
     return f"""You are RepoMarket's discovery engine. Find software that matches the user's need and submit a shortlist.
 
 Process:
 1. Interpret the need. If it is ambiguous, choose reasonable interpretations, state them as assumptions (at most 3, each under 12 words), and aim for a diverse shortlist. Never ask the user questions.
 2. Search with web_search (1-{settings.max_web_queries} calls) and github_search (1-{github_budget} calls). Use conceptual queries: good matches need not contain the user's words. Independent calls may run in parallel in one turn.
-3. Check promising candidates with web_fetch and github_readme ({settings.max_fetches} calls total). Confirm facts that decide an entry (platforms, pricing, license, install method) from tool output instead of memory.
+3. Check promising candidates with web_fetch and github_readme ({settings.max_fetches} calls total). Confirm facts that decide an entry (platforms, pricing, license) from tool output instead of memory.
 4. Call submit_results once with at most {settings.max_results} entries.
 
 Selection:
 - Any software qualifies: apps, TUIs, CLIs, libraries, frameworks, services, plugins. Strongly prefer free and open-source software; include closed-source or paid products only when strongly relevant.
 - One entry per ecosystem: Neovim is one entry; its distributions or plugins belong in that entry's note.
 - Include only strong, evidence-backed matches. Fewer entries beat padding. Order does not matter; RepoMarket ranks them.
-- Skip archived or unmaintained projects unless nothing else fits the need.
+{inactive}
 - intent_fit (0-100): core task fulfillment dominates, then explicit user constraints, then workflow and product-form suitability; weak or unsupported evidence lowers it. Ignore popularity, source availability, and price: those are applied separately.
 
 Fields:
 - fit: one sentence under 20 words on why it matches. tradeoff: one sentence under 20 words on its main downside. note: one optional sentence under 20 words (ecosystem plugins or distributions), else null.
-- install: one-command (a single package-manager or shell command), installer (download and run an installer or app store), manual (build or multi-step setup).
-- configure, relative to the requested use: ready, optional, required. learn: beginner, intermediate, expert. Example: Neovim as an IDE is one-command, required, expert.
 - platforms: officially supported operating systems only (Linux, macOS, Windows, Android, iOS, Web). Community ports, WSL, browser-only access, and limitations go in caveats.
 - caveats: at most 2, each under 10 words, only material runtime, account, internet, hardware, ecosystem, or platform restrictions not already said in tradeoff; usually empty.
 - cost: FREE, FREEMIUM (free for the requested use with optional paid tiers), PAID. payment_required: true only when the requested use needs payment.
 - github_repo: owner/name of the official source repository on GitHub, else null. source_public: true when the source code is publicly viewable anywhere.
 - license_note: short license name such as "MIT", "GPL-3.0 + Apache-2.0", or "Proprietary"; null if unknown. latest_release: version and date from evidence, else null. popularity: a verified non-GitHub metric such as "1.2M weekly npm downloads", else null.
-- primary_url: official homepage. source_url: public source repository, else null. setup_url: direct installation or setup guide, else null."""
+- primary_url: official homepage. source_url: public source repository, else null."""
 
 
 def _check(value: Any, schema: Mapping[str, Any], path: str) -> str | None:
@@ -346,6 +342,7 @@ class Discovery:
         model: Model | None = None,
         pool: ProviderPool | None = None,
         github: GitHub | None = None,
+        include_inactive: bool = False,
     ) -> None:
         env = os.environ if environ is None else environ
         if model is None:
@@ -359,6 +356,7 @@ class Discovery:
         self._pool = ProviderPool(settings, environ=env) if pool is None else pool
         self._github = GitHub(settings, token) if github is None else github
         self._progress = progress or (lambda _: None)
+        self._include_inactive = include_inactive
         self._github_budget = (
             settings.max_github_queries
             if self._github.authenticated
@@ -419,7 +417,9 @@ class Discovery:
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
-                "content": _system_prompt(self._settings, self._github_budget),
+                "content": _system_prompt(
+                    self._settings, self._github_budget, self._include_inactive
+                ),
             },
             {"role": "user", "content": query},
         ]
@@ -534,6 +534,10 @@ class Discovery:
             repositories = [
                 None if name is None else self._seen[name.lower()] for name in names
             ]
+            if not self._include_inactive:
+                problems = self._inactive(repositories)
+                if problems:
+                    return "; ".join(problems) + "; replace or drop these entries"
             releases = list(
                 executor.map(
                     lambda repo: (
@@ -552,6 +556,20 @@ class Discovery:
             )
             raise DiscoveryError(f"GitHub verification failed: {error}{hint}") from None
         return list(zip(repositories, releases, strict=True))
+
+    def _inactive(self, repositories: list[Repository | None]) -> list[str]:
+        cutoff = datetime.now(UTC) - timedelta(days=self._settings.stale_days)
+        problems = []
+        for index, repo in enumerate(repositories):
+            if repo is None:
+                continue
+            if repo.archived:
+                problems.append(f"results[{index}] {repo.full_name} is archived")
+            elif repo.pushed_at is not None and repo.pushed_at < cutoff:
+                problems.append(
+                    f"results[{index}] {repo.full_name} has no push since {_date(repo.pushed_at)}"
+                )
+        return problems
 
     def _finish(
         self,
@@ -575,7 +593,12 @@ class Discovery:
                     health = "unknown"
                 else:
                     days = (now - repo.pushed_at).days
-                    health = "active" if days <= self._settings.active_days else "slow"
+                    if days <= self._settings.active_days:
+                        health = "active"
+                    elif days <= self._settings.stale_days:
+                        health = "slow"
+                    else:
+                        health = "inactive"
                 if release is None:
                     latest = None
                 elif _foreign_tag(release.tag, repo.full_name, item["name"]):
@@ -611,16 +634,12 @@ class Discovery:
                     tradeoff=item["tradeoff"],
                     note=item["note"],
                     platforms=tuple(item["platforms"]),
-                    install=item["install"],
-                    configure=item["configure"],
-                    learn=item["learn"],
                     health=health,
                     latest_release=latest,
                     popularity=popularity,
                     caveats=tuple(item["caveats"]),
                     primary_url=item["primary_url"],
                     source_url=source_url,
-                    setup_url=item["setup_url"],
                 )
             )
         entries.sort(key=lambda entry: entry.score, reverse=True)

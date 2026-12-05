@@ -3,7 +3,10 @@ name = "repomarket"
 version = "0.1.0"
 description = "Discovers and compares software projects from a plain-language need"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "fastapi>=0.135",
+    "uvicorn>=0.55.0",
+]
 
 [project.scripts]
 repomarket = "repomarket.cli:main"
