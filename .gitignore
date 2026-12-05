@@ -1,0 +1,6 @@
+.k/
+.venv/
+__pycache__/
+.ruff_cache/
+dist/
+*.egg-info/

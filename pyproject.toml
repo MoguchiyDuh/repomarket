@@ -1,0 +1,13 @@
+[project]
+name = "repomarket"
+version = "0.1.0"
+description = "Discovers and compares software projects from a plain-language need"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+repomarket = "repomarket.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
