@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from typing import Any
 
 from . import net, webfetch
 from .github import (
+    REPOSITORY_PATTERN,
     GitHub,
     GitHubError,
     Release,
@@ -37,6 +39,8 @@ INSTALL = ("one-command", "installer", "manual")
 CONFIGURE = ("ready", "optional", "required")
 LEARN = ("beginner", "intermediate", "expert")
 _SNIPPET_CHARS = 600
+_TAG_LABEL = re.compile(r"^([A-Za-z][\w.-]*?)[-_/@]v?\d")
+_PLAIN_LABELS = frozenset({"release", "rel", "version", "ver", "stable"})
 _WORKERS = 8
 
 
@@ -79,8 +83,9 @@ def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
     return {**schema, "type": [schema["type"], "null"]}
 
 
-_STRING = {"type": "string"}
+_STRING = {"type": "string", "minLength": 1}
 _STRINGS = {"type": "array", "items": _STRING}
+_URL = {**_STRING, "pattern": r"^https?://\S+$"}
 
 
 def _result_schema(settings: Settings) -> dict[str, Any]:
@@ -89,7 +94,7 @@ def _result_schema(settings: Settings) -> dict[str, Any]:
         "properties": {
             "name": _STRING,
             "product_form": {"type": "string", "enum": list(PRODUCT_FORMS)},
-            "github_repo": _nullable(_STRING),
+            "github_repo": _nullable({**_STRING, "pattern": REPOSITORY_PATTERN}),
             "source_public": {"type": "boolean"},
             "license_note": _nullable(_STRING),
             "cost": {"type": "string", "enum": list(COSTS)},
@@ -100,14 +105,14 @@ def _result_schema(settings: Settings) -> dict[str, Any]:
             "learn": {"type": "string", "enum": list(LEARN)},
             "latest_release": _nullable(_STRING),
             "popularity": _nullable(_STRING),
-            "caveats": _STRINGS,
+            "caveats": {**_STRINGS, "maxItems": 2},
             "intent_fit": {"type": "integer", "minimum": 0, "maximum": 100},
             "fit": _STRING,
             "tradeoff": _STRING,
             "note": _nullable(_STRING),
-            "primary_url": _STRING,
-            "source_url": _nullable(_STRING),
-            "setup_url": _nullable(_STRING),
+            "primary_url": _URL,
+            "source_url": _nullable(_URL),
+            "setup_url": _nullable(_URL),
         },
         "additionalProperties": False,
     }
@@ -115,7 +120,7 @@ def _result_schema(settings: Settings) -> dict[str, Any]:
     return {
         "type": "object",
         "properties": {
-            "assumptions": _STRINGS,
+            "assumptions": {**_STRINGS, "maxItems": 3},
             "results": {
                 "type": "array",
                 "items": entry,
@@ -199,6 +204,7 @@ Selection:
 - Any software qualifies: apps, TUIs, CLIs, libraries, frameworks, services, plugins. Strongly prefer free and open-source software; include closed-source or paid products only when strongly relevant.
 - One entry per ecosystem: Neovim is one entry; its distributions or plugins belong in that entry's note.
 - Include only strong, evidence-backed matches. Fewer entries beat padding. Order does not matter; RepoMarket ranks them.
+- Skip archived or unmaintained projects unless nothing else fits the need.
 - intent_fit (0-100): core task fulfillment dominates, then explicit user constraints, then workflow and product-form suitability; weak or unsupported evidence lowers it. Ignore popularity, source availability, and price: those are applied separately.
 
 Fields:
@@ -228,6 +234,11 @@ def _check(value: Any, schema: Mapping[str, Any], path: str) -> str | None:
         return f"{path} must be {' or '.join(allowed)}"
     if "enum" in schema and value not in schema["enum"]:
         return f"{path} must be one of {', '.join(schema['enum'])}"
+    if isinstance(value, str):
+        if len(value.strip()) < schema.get("minLength", 0):
+            return f"{path} must not be empty"
+        if "pattern" in schema and not re.match(schema["pattern"], value):
+            return f"{path} must match {schema['pattern']}"
     if (
         isinstance(value, int)
         and not isinstance(value, bool)
@@ -250,6 +261,19 @@ def _check(value: Any, schema: Mapping[str, Any], path: str) -> str | None:
                 return f"{path}.{key} is not allowed"
             if error := _check(item, properties[key], f"{path}.{key}"):
                 return error
+    return None
+
+
+def _duplicates(results: list[dict[str, Any]]) -> str | None:
+    seen: dict[tuple[str, str], int] = {}
+    for index, item in enumerate(results):
+        keys = [("name", item["name"].strip().casefold())]
+        if item["github_repo"] is not None:
+            keys.append(("github_repo", item["github_repo"].lower()))
+        for key in keys:
+            if key in seen:
+                return f"results[{index}] repeats the {key[0]} of results[{seen[key]}]; merge them into one entry"
+            seen[key] = index
     return None
 
 
@@ -288,6 +312,20 @@ def _format_repositories(repositories: list[Repository]) -> str:
             + (f"\n  topics: {', '.join(repo.topics)}" if repo.topics else "")
         )
     return "\n".join(lines)
+
+
+def _normal(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _foreign_tag(tag: str, repository: str, product: str) -> bool:
+    match = _TAG_LABEL.match(tag)
+    if match is None:
+        return False
+    label = _normal(match.group(1))
+    if label in _PLAIN_LABELS:
+        return False
+    return label not in {_normal(repository.split("/")[-1]), _normal(product)}
 
 
 def _compact(count: int) -> str:
@@ -426,6 +464,8 @@ class Discovery:
                 for call_id, arguments in submissions:
                     error = _check(arguments, schema, "submit_results")
                     if error is None:
+                        error = _duplicates(arguments["results"])
+                    if error is None:
                         error = self._missing_research()
                     if error is None:
                         self._progress("verifying results")
@@ -536,11 +576,12 @@ class Discovery:
                 else:
                     days = (now - repo.pushed_at).days
                     health = "active" if days <= self._settings.active_days else "slow"
-                latest = (
-                    f"{release.tag} ({_date(release.published_at)})"
-                    if release
-                    else None
-                )
+                if release is None:
+                    latest = None
+                elif _foreign_tag(release.tag, repo.full_name, item["name"]):
+                    latest = item["latest_release"]
+                else:
+                    latest = f"{release.tag} ({_date(release.published_at)})"
                 popularity = f"{_compact(repo.stars)} GitHub stars"
                 source_url: str | None = repo.url
             else:

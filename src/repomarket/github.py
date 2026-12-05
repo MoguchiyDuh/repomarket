@@ -26,7 +26,8 @@ README_NAMES = (
 SEARCH_QUERY_MAX_CHARS = 256
 GH_TIMEOUT_SECONDS = 5.0
 API_VERSION = "2026-03-10"
-_REPOSITORY = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$")
+REPOSITORY_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$"
+_REPOSITORY = re.compile(REPOSITORY_PATTERN)
 _MAX_API_BYTES = 4 * 1024 * 1024
 
 

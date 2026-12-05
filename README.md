@@ -19,7 +19,7 @@ repomarket "minimal IDE"
 Requires Python 3.13 and uv.
 
 ```sh
-uv tool install .
+uv tool install git+https://github.com/MoguchiyDuh/repomarket
 ```
 
 ## Configuration

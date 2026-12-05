@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -145,6 +146,27 @@ def _content_text(result: Mapping[str, Any]) -> str:
     return "\n".join(text for text in texts if text)
 
 
+def _resource_json(result: Mapping[str, Any], provider: Provider) -> str | None:
+    content = result.get("content")
+    if not isinstance(content, list):
+        return None
+    for item in content:
+        resource = item.get("resource") if isinstance(item, dict) else None
+        if (
+            not isinstance(resource, dict)
+            or resource.get("mimeType") != "application/json"
+        ):
+            continue
+        if isinstance(resource.get("text"), str):
+            return resource["text"]
+        if isinstance(resource.get("blob"), str):
+            try:
+                return base64.b64decode(resource["blob"], validate=True).decode("utf-8")
+            except ValueError:
+                raise ProviderError(f"{provider}: resource blob is not valid") from None
+    return None
+
+
 def _json_text(text: str, provider: Provider) -> Any:
     try:
         return json.loads(text)
@@ -223,7 +245,8 @@ def _search_firecrawl(query: str, key: str | None, settings: Settings) -> list[H
         headers,
         settings,
     )
-    payload = _json_text(_content_text(result) or "{}", Provider.FIRECRAWL)
+    text = _resource_json(result, Provider.FIRECRAWL) or _content_text(result)
+    payload = _json_text(text or "{}", Provider.FIRECRAWL)
     data = payload.get("data") if isinstance(payload, dict) else None
     web = data.get("web") if isinstance(data, dict) else None
     return _hits(web, "title", lambda item: _string(item, "description"))

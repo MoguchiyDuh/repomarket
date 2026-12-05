@@ -48,7 +48,7 @@ class Settings:
     search_max_bytes: int = 262144
     fetch_max_bytes: int = 5242880
     tool_output_max_chars: int = 30000
-    reasoning_effort: str = "low"
+    reasoning_effort: str = "high"
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
